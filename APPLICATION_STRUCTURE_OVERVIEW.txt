@@ -1,0 +1,581 @@
+HIRING ASSISTANT APPLICATION - STRUCTURE OVERVIEW
+=================================================
+
+Purpose
+-------
+This repository contains an LLMOps teaching application for screening job candidates.
+The application accepts a hiring task in plain English, creates a concrete plan, executes
+that plan against a file-based hiring workspace, applies safety checks, and returns a
+short recruiter-facing response. The workspace contains a job description, resumes,
+screening folders, email drafts, and a CSV candidate tracker.
+
+The project is intentionally organized as both an agent demo and a production-shaped
+service. It includes a command-line runner, a FastAPI backend, a Streamlit frontend,
+guardrails, tracing/prompt management, offline evaluation, experiment tracking, CI/CD,
+and Docker/CodeDeploy deployment files.
+
+
+Top-level repository layout
+---------------------------
+
+main.py
+  CLI demo entry point. It resets the seeded workspace, builds the agent, runs one task,
+  and prints the plan, step results, final response, and resulting workspace snapshot.
+
+params.yaml
+  Runtime configuration for planner, executor, and responder models, temperatures,
+  reasoning effort, recursion limit, Langfuse prompt label, and prompt names.
+
+pyproject.toml / uv.lock
+  Python project metadata, runtime dependencies, optional development/evaluation/frontend
+  dependency groups, and locked dependency versions. The package source is under src/.
+
+src/hiring_agent/
+  Main Python package, divided by responsibility. Details are below.
+
+sample_docs/
+  Example candidate and job-description documents used as sample input material.
+
+goldens/
+  Evaluation task data. goldens.json contains expected task behavior and expected tool
+  calls. adversarial_goldens.json contains safety-focused cases.
+
+eval_results/
+  Generated evaluation reports and related result artifacts. Reports are written as both
+  Markdown and CSV.
+
+diag/
+  Rendered LangGraph diagrams and a short explanation of the main graph and the executor
+  sub-agent graph.
+
+tests/
+  CI promotion and regression gates. These read already logged MLflow metrics and do not
+  run the agent or an LLM.
+
+docker/
+  Separate Dockerfiles for the API and Streamlit frontend.
+
+deploy/codedeploy/
+  AWS CodeDeploy AppSpec, Docker Compose file, and lifecycle scripts for an EC2 rollout.
+
+.github/workflows/
+  ci.yaml runs evaluation and the champion/challenger gates. cd.yaml builds and pushes
+  images to ECR, then starts an AWS CodeDeploy deployment.
+
+
+Package structure
+-----------------
+
+src/hiring_agent/app/
+  Core application behavior.
+
+  agent.py
+    Builds and runs the LangGraph plan-and-execute agent. It defines the state shape,
+    graph nodes, graph routing, and the public run_agent function.
+
+  clients.py
+    Loads environment variables, validated params.yaml values, logging, and shared
+    ChatOpenAI clients for the planner, executor, and responder.
+
+  prompts.py
+    Defines local fallback system prompts and loads the versions assigned to the Langfuse
+    label configured in params.yaml. There are separate planner, executor, and responder
+    prompts. PROMPT_REGISTRY maps configured prompt names to local text.
+
+  utils/publish_prompts.py
+    Manually publishes local prompts to Langfuse. It compares each local prompt with the
+    prompt assigned to the configured label, skips unchanged prompts, and creates a new
+    Langfuse version when the text differs. Run it with
+    `uv run python -m hiring_agent.utils.publish_prompts`.
+
+  tools.py
+    Exposes seven LangChain tools to the executor. Each is a thin, error-returning wrapper
+    around workspace.py and safety checks. Tools are list_files, read_file, add_candidate,
+    draft_email, update_candidate, move_file, and delete_file.
+
+  guards.py
+    Defines Guardrails and Jev/TypeSafe validators for task input, documents, plans,
+    email drafts, and candidate scores. It also owns the runtime delete limit and the
+    score calculation/checking helpers.
+
+  workspace.py
+    File-system service and data model. It handles workspace initialization, safe paths,
+    listing, reading, moving, deleting, uploads, PDF text extraction, candidate tracker
+    CSV operations, and workspace snapshots.
+
+src/hiring_agent/api/
+  FastAPI backend used by the frontend.
+
+  api/main.py creates the FastAPI app, switches the workspace service to workspace_app/,
+  creates an empty runtime workspace if needed, and registers the routers.
+
+  api/schemas.py defines Pydantic HTTP request/response contracts.
+
+  api/routers/agent.py exposes POST /agent/run. It takes a task, records a before/after
+  workspace snapshot, runs the same agent as the CLI, adds Langfuse tracing, and returns
+  the public agent state plus file/tracker changes.
+
+  api/routers/workspace.py exposes GET /workspace, GET /workspace/file, POST
+  /workspace/upload, and POST /workspace/clear.
+
+  api/routers/health.py exposes GET /health. It performs a small OpenAI call and a small
+  Jev call, returning both service states and an overall status.
+
+src/hiring_agent/frontend/
+  Streamlit user interface.
+
+  agent_app.py displays job description, resumes, folder counts, email drafts, tracker
+  rows, run history, and run changes. It uploads files and submits tasks through HTTP.
+
+  api_client.py is the small requests-based client for the FastAPI endpoints. The frontend
+  does not import or execute the agent directly.
+
+src/hiring_agent/config/
+  Pydantic configuration models and strict YAML loading. Unknown keys or wrong types in
+  params.yaml fail during startup/import.
+
+src/hiring_agent/evals/
+  Offline evaluation implementation. It runs the agent on goldens and evaluates task
+  completion, plan quality, plan adherence, and exact tool correctness. It writes reports
+  and slimmed traces.
+
+src/hiring_agent/experimentation/
+  MLflow/DagsHub experiment pipeline and challenger promotion/rejection commands.
+
+src/hiring_agent/utils/
+  MLflow helpers, prompt publishing, and noise-threshold computation utilities.
+
+
+Runtime workspace model
+-----------------------
+workspace.py defines these important files and folders:
+
+  job_description.md
+    The screening criteria and scoring rule.
+
+  candidates.csv
+    The tracker. Fields include candidate_id, name, email, years_experience,
+    must_haves_met, nice_to_haves, fit_score, decision, resume_file, and notes.
+
+  resumes/
+    Unscreened resumes.
+
+  shortlisted/
+    Resumes moved here after a shortlisted decision.
+
+  rejected/
+    Resumes moved here after a rejected decision.
+
+  drafts/
+    Text-only email drafts. The application never sends emails.
+
+There are three workspace modes:
+
+  workspace/
+    Seeded workspace used by the CLI and evaluations. reset_workspace recreates it from
+    the in-code seed data and also creates workspace_original/ for comparison.
+
+  workspace_app/
+    Runtime workspace used by the API and frontend. It begins empty and is populated by
+    uploads. It is selected by api/main.py through use_workspace.
+
+  in-memory/runtime constants
+    Seed and adversarial documents are defined in workspace.py, including optional prompt
+    injection files used to test the document guard.
+
+All workspace paths are resolved through safe_path, which prevents traversal outside the
+active workspace. Protected files are the job description and candidates.csv. A delete
+operation only accepts one file, never a folder, and the agent has a two-file per-run
+delete limit.
+
+
+Agent execution flow
+--------------------
+
+The graph in app/agent.py is a fresh, single-turn graph for every task. It has no
+checkpointer and does not carry state between tasks.
+
+1. input_guard
+   Resets the delete counter, records existing tracker IDs, validates the plain-English
+   task for jailbreaks, off-topic requests, and discriminatory screening, and validates
+   job_description.md for prompt injection when it exists. A failed guard or unavailable
+   Jev service fails closed.
+
+2. planner
+   Calls the configured planner model with structured output matching Plan.steps. The
+   planner sees the task, a workspace snapshot containing paths and tracker rows, and a
+   description of the available tools. It does not see document contents at this stage.
+
+3. action_guard
+   Validates the complete plan before any plan step changes the workspace. It checks
+   destructive behavior, protected files, and delete limits.
+
+4. executor (repeated)
+   Runs exactly one plan step per graph visit through a LangChain create_agent sub-agent.
+   The executor sees completed step results and the current step. It can make at most one
+   tool call for a step. The executor tool loop itself stops when the model produces its
+   final text for that step.
+
+5. score_check
+   Runs once after the original plan steps. It checks newly added tracker rows against the
+   resume and job description using the scoring validator. Incorrect scores cause a
+   correction step to be appended to the plan. The executor then updates the affected row.
+
+6. responder
+   Uses the task and all step results to produce a short final recruiter-facing response.
+
+7. guard_fallback
+   Any blocked input or plan produces one generic public message. The detailed guard
+   reason is logged but is not returned to the user.
+
+The executor can read resumes only through read_file. Resume contents are checked for
+prompt injection inside that tool before they are exposed to the model. Drafts are checked
+by a separate safety validator before being saved.
+
+
+Planner/executor contract
+-------------------------
+The planner is deliberately explicit because the executor cannot loop. For an all-resume
+task, it writes separate steps for each exact file. Screening normally has separate steps
+to read the JD, read the resume, calculate the candidate values without a tool call, add
+the tracker row, and move the resume based on the decision. Later steps depend on the
+executor's final text, so the executor prompt requires it to copy IDs, paths, scores,
+names, and tool results exactly.
+
+The tracker is manipulated through add_candidate and update_candidate. Duplicate names,
+invalid decisions, invalid score ranges, and invalid must-have values are rejected by the
+workspace service.
+
+
+API and frontend request flow
+-----------------------------
+
+Browser -> Streamlit -> requests client -> FastAPI -> application services/agent ->
+workspace_app/.
+
+The frontend first reads the workspace and renders it. Uploads are sent as multipart data,
+and .txt, .md, and .pdf files are converted to text by the backend. A submitted task is
+sent to POST /agent/run. The backend performs the agent run in a worker thread, traces it
+when enabled, computes before/after changes, and returns the plan, step results, response,
+guard status/stage, and changes. The frontend reruns to display the updated workspace.
+
+
+External services and configuration
+-----------------------------------
+
+OpenAI-compatible model gateway
+  Planner, executor, responder, score-check, and health-check models use ChatOpenAI. When
+  AICREDITS_API_KEY is configured, these clients use AICredits through
+  https://api.aicredits.in/v1. Standard OPENAI_API_KEY and OPENAI_BASE_URL variables remain
+  supported as a fallback.
+
+Jev / TypeSafe through AICredits
+  Guard validators keep the native TypeSafeClient and Noul question contract. The client
+  uses the AICredits key, AICREDITS_JEV_MODEL, and the AICredits System One route. Guard
+  failures caused by a Jev outage fail closed so unvalidated input is not processed.
+
+Langfuse
+  Supplies versioned system prompts under the latest label and can trace production API
+  runs. Local prompt text is used as a fallback when the prompt cannot be fetched.
+
+MLflow on DagsHub
+  Stores experiment parameters, metric averages, prompt versions/text, reports, traces,
+  golden data, and source artifacts.
+
+Required secrets and environment values are loaded from .env locally or from CI/deployment
+secret configuration. The API Docker image includes the agent, API, app, and config code.
+The frontend image includes only the Streamlit frontend and HTTP client.
+
+
+Evaluation and release pipeline
+-------------------------------
+
+evals/eval_agent.py runs each golden from a clean seeded workspace and records one run's
+metrics. The metrics are:
+
+  Task Completion
+    DeepEval trace metric.
+
+  Plan Quality (sees workspace)
+    Custom judge that evaluates the task, plan, and planner snapshot.
+
+  Plan Adherence (custom)
+    Custom judge that compares every planned step with the executor log.
+
+  Tool Correctness
+    Exact code comparison of recorded tool calls against each golden's expected calls.
+
+The experimentation pipeline logs averages as a new MLflow run tagged challenger. CI then
+runs two metric gates using thresholds.json:
+
+  Regression gate
+    No challenger metric may be more than two noise thresholds below the champion.
+
+  Promotion gate
+    The same tolerance must hold and at least three of four metrics must be greater than
+    or equal to the champion.
+
+If either gate fails, the challenger stage tag is removed. If both pass, the challenger
+becomes champion and the old champion is archived.
+
+
+Deployment topology
+-------------------
+
+GitHub Actions CI evaluates a change. CD builds two images and pushes them to Amazon ECR:
+one API image and one frontend image. CodeDeploy packages the AppSpec, Compose file, and
+hook scripts, uploads a revision to S3, and rolls it to EC2.
+
+On the EC2 host, Docker Compose runs:
+
+  api       port 8000, reads the secret-backed .env, and has production Langfuse tracing
+  frontend  port 8501, calls the API at http://api:8000, and needs no model keys
+
+The deployed API creates an empty workspace_app/ at container startup. This means the
+runtime workspace is local to the API container unless the deployment environment adds a
+persistent volume or another persistence layer. The current repository code does not
+define a database or object-storage persistence service.
+
+
+Important architectural observations
+-------------------------------------
+
+1. The agent, CLI, evaluations, and API all reuse the same core app modules. The API and
+   CLI differ mainly in which workspace directory they select and how they expose results.
+
+2. The application is file-based. candidates.csv and plain-text files are the source of
+   truth for the current workspace; there is no database abstraction.
+
+3. Safety is layered. Input and job-description checks run before planning, plan checks run
+   before mutations, resume checks run when a resume is read, draft checks run before a
+   draft is written, and workspace methods enforce path/protected-file rules underneath.
+
+4. The prompts are part of the application behavior. Local text lives in prompts.py and
+   is manually published with publish_prompts.py. The application retrieves the prompt
+   assigned to the configured Langfuse label, normally latest, with local text as a
+   fallback.
+
+5. Langfuse publishing and CI evaluation are separate. publish_prompts.py compares local
+   text with Langfuse and creates prompt versions. CI does not automatically detect
+   Langfuse-only changes. CI evaluates the currently labelled prompts when triggered and
+   compares challenger metrics with the champion.
+
+6. README.md is currently empty, so this file is the first high-level architectural
+   reference in the repository.
+
+
+Suggested module-by-module learning order
+------------------------------------------
+
+1. workspace.py - understand the files, tracker schema, and mutation rules.
+2. tools.py - see the model-facing API over the workspace.
+3. prompts.py - understand the planner/executor/responder contract.
+4. guards.py - understand the safety and score-validation layers.
+5. agent.py - connect all components into the LangGraph control flow.
+6. api/routers and api/main.py - understand the service boundary.
+7. frontend/ - understand the user interface and HTTP request flow.
+8. evals/ and experimentation/ - understand quality measurement and promotion.
+9. Docker, deploy, and GitHub workflows - understand production packaging and release.
+
+
+Completed implementation updates
+--------------------------------
+
+Prompt management
+  Prompt text remains in app/prompts.py. The application retrieves prompts from Langfuse
+  using the label configured in params.yaml, currently latest. Local prompt text remains
+  available as a fallback when Langfuse cannot provide a prompt.
+
+Prompt publishing
+  The publishing module is src/hiring_agent/utils/publish_prompts.py. It compares the
+  local PROMPT_REGISTRY with the prompt currently assigned to the Langfuse label, skips
+  identical text, and creates a new Langfuse version for changed text.
+
+  Run the publisher from the repository root with:
+
+    uv run python -m hiring_agent.utils.publish_prompts
+
+  The module uses the internal function names prompt_matches_remote and publish_prompts.
+  The old push_prompts.py filename and function names are no longer used.
+
+Model provider configuration
+  ChatOpenAI clients use AICREDITS_API_KEY and AICREDITS_BASE_URL when configured. This
+  covers planner, executor, responder, score-check, and health-check model calls.
+
+  Jev guard calls use the native TypeSafeClient and Noul question definitions, configured
+  with the AICredits key, AICREDITS_JEV_MODEL, and the AICredits System One endpoint. This
+  preserves the existing guard request and response behavior while routing the request
+  through AICredits.
+
+Environment setup
+  .env contains local credentials and provider settings. .env is ignored by Git and must
+  never be committed. .env.example documents the expected variable names without secrets.
+
+Verification completed
+  The prompt publisher successfully created planner, executor, and responder prompt
+  version 1 entries in Langfuse, each assigned to latest. A real Jev request through
+  AICredits returned a probability, and a real OpenAI-compatible health request returned
+  OK. Updated Python modules passed syntax validation.
+
+
+Evaluation mental flow for real-world agent development
+-------------------------------------------------------
+
+The evaluation system should be understood as a development loop rather than one large
+test command. Each layer answers a different question about the agent.
+
+  1. Can the code start?
+     Run syntax checks and import checks. This catches missing imports, invalid Python,
+     configuration errors, and broken module connections before spending on model calls.
+
+  2. Can the external services respond?
+     Check Langfuse prompt retrieval, the OpenAI-compatible model gateway, and Jev. A
+     service failure must be separated from an agent-quality failure.
+
+  3. Do the guardrails work?
+     Run a small blocked adversarial case and an allowed case. The blocked case should
+     return the generic message and leave the workspace unchanged. The allowed case should
+     proceed normally.
+
+  4. Can the agent complete one simple task?
+     Run one easy golden. This tests the complete path from input guard, prompt loading,
+     planning, tool execution, score checking, responder output, and workspace mutation.
+
+  5. Does the agent behave correctly across representative tasks?
+     Run the complete golden dataset. Each golden is isolated in a fresh workspace and
+     evaluates a different behavior such as screening, filtering, duplicate handling,
+     sorting, drafting, and conditional execution.
+
+  6. What quality did the run achieve?
+     Read the four evaluation metrics. Task Completion measures the final outcome. Plan
+     Quality measures whether the plan was suitable for the task and workspace. Plan
+     Adherence measures whether execution followed the plan. Tool Correctness compares
+     actual calls with the expected calls.
+
+  7. Can this run be compared with the current best run?
+     The experiment pipeline logs the run as a challenger in MLflow. The regression gate
+     checks that no metric dropped beyond the measured noise. The promotion gate checks
+     the same tolerance and requires at least three of four metrics to be better than or
+     equal to the champion.
+
+  8. Should this version become the production champion?
+     Promote only after the complete evaluation and both CI gates pass. A one-golden smoke
+     test is useful for development and tracking checks, but it is not a valid replacement
+     for the full dataset when making a promotion decision.
+
+Recommended development sequence
+---------------------------------
+
+  Code change
+      -> syntax and import checks
+      -> one blocked guard case
+      -> one allowed or simple golden case
+      -> inspect the generated report
+      -> full golden evaluation
+      -> MLflow challenger run
+      -> regression gate
+      -> promotion gate
+      -> champion promotion
+
+The key mental model is that each stage narrows a different risk. Local checks find code
+failures, service checks find configuration failures, guard cases find safety failures,
+goldens find task failures, metric reports explain quality, and CI gates control release.
+This keeps development inexpensive while still providing a path to production confidence.
+
+Score validation flow
+---------------------
+
+  After the executor completes the planned steps, the score_check node verifies every
+  newly added tracker row. It calls validate_score in app/guards.py, which uses the
+  independent ScoreCheck Guardrails validator. That validator asks the score-checking
+  model to read the job description and resume, call calculate_score with the points for
+  each criterion, and compare the calculated total with the fit_score written by the
+  executor.
+
+  score_check runs once per agent execution. If all scores match, the graph proceeds to
+  the responder. If a score differs, the validator returns a failure reason; score_check
+  appends a correction instruction to the plan and the graph routes back to the executor.
+  The correction is then executed and the responder produces the final answer. The score
+  check is not repeated in that same run because score_checked is set to true. A new task
+  starts with fresh state and performs its own one-time score validation.
+
+Noise-threshold baseline workflow
+---------------------------------
+
+  The initial experiment baseline was created by running the same configuration three times
+  with the baseline prompt set. Each completed MLflow run was tagged with
+  phase=noise_threshold. These runs represent normal metric variation under the same
+  configuration and are used only to measure evaluation noise.
+
+  After the three runs completed, compute_noise_thresholds.py loaded their metrics from
+  DagsHub, verified that every run contained the same metric keys, calculated the sample
+  standard deviation for each metric, and wrote the results to thresholds.json. The
+  thresholds file is used by the regression and promotion tests to distinguish meaningful
+  quality changes from ordinary run-to-run variation.
+
+  Exactly one valid baseline run was then assigned stage=champion. Noise runs should not
+  all be champions: champion/challenger stage tags identify lifecycle roles, while the
+  phase=noise_threshold tag identifies runs used for threshold measurement.
+
+Experiment tracking flow
+------------------------
+
+  execute_experiment_pipeline.py is the central tracking entry point. It initializes the
+  DagsHub MLflow experiment, clears stale challenger tags, starts an MLflow run, and logs
+  the evaluation configuration and results.
+
+  Each run records the flattened params.yaml values, planner/executor/responder prompt
+  versions, the judge model, four averaged evaluation metrics, the golden dataset, reports,
+  traces, prompt text, and the relevant application/configuration/evaluation source files.
+  Prompt versions and text are captured so a run can be reproduced and compared with a
+  later prompt change.
+
+  Normal experiment runs receive stage=challenger. The regression gate compares the
+  challenger metrics with the single stage=champion run and the committed thresholds.json.
+  The promotion gate applies the same noise tolerance and majority-quality rule. A passing
+  challenger can be promoted to champion; a failing challenger is rejected while its MLflow
+  history remains available for inspection.
+
+Guardrails and safety evaluation
+--------------------------------
+
+  app/guards.py contains the runtime safety and validation layer. The input guard checks
+  the recruiter task and job description before planning. The action guard validates the
+  generated plan before any tools run. Resume and draft validators protect file contents
+  and recruiter messages, while the score validator independently checks newly added ATS
+  scores.
+
+  Jev-backed validators use the native TypeSafe client through the AICredits-compatible
+  configuration. The validators return structured pass/fail outcomes to the graph. A
+  failed input or action check routes to the generic blocked response. A failed score check
+  adds a correction instruction and routes back to the executor.
+
+  The delete limit is reset for each agent run and prevents excessive file deletion. The
+  dedicated evals/eval_guards.py suite runs adversarial cases from
+  goldens/adversarial_goldens.json and verifies both the guard result and workspace safety.
+  Run it with:
+
+      uv run python -m hiring_agent.evals.eval_guards
+
+API serving and Langfuse tracing
+--------------------------------
+
+  The FastAPI backend is created in api/main.py and exposes three router groups. The agent
+  router provides POST /agent/run, the workspace router provides workspace inspection,
+  file reading, uploads, and clearing, and the health router provides GET /health for the
+  OpenAI-compatible model service and Jev service.
+
+  Start the backend locally with:
+
+      uv run uvicorn hiring_agent.api.main:app --reload --host 127.0.0.1 --port 8000
+
+  The Streamlit frontend is started separately with:
+
+      uv run streamlit run src/hiring_agent/frontend/agent_app.py
+
+  The frontend calls the FastAPI backend; it does not connect to Langfuse directly. The API
+  creates a Langfuse trace for each agent request, and prompt loading also uses Langfuse's
+  latest label. Individual traces can be viewed in Langfuse when the project key has access.
+  The current API does not attach session_id values, so traces appear individually rather
+  than grouped in the Sessions view.
+
