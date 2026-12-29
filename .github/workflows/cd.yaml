@@ -98,6 +98,7 @@ jobs:
   # scripts), upload it to S3 and ask CodeDeploy to roll it out to the ASG.
   deploy:
     name: Roll out to EC2 via CodeDeploy
+    if: ${{ false }}
     needs: build-and-push
     runs-on: ubuntu-latest
     timeout-minutes: 15
