@@ -1,32 +1,28 @@
 # Hiring Assistant agent - EC2 deployment compose file.
 #
-# Shipped inside the CodeDeploy revision bundle (see appspec.yml next to it) and
-# copied to /opt/hiring-agent/docker-compose.yml on each instance. Images are
-# pulled from ECR (pushed by .github/workflows/cd.yaml), never built here.
-# The api's .env is written next to this file by scripts/application_start.sh
-# from the `hiring-agent-api-keys` Secrets Manager secret.
+# Shipped inside the CodeDeploy revision bundle and copied to
+# /opt/hiring-agent/docker-compose.yml on each instance. Images are pulled from
+# ECR (pushed by .github/workflows/cd.yaml); they are not built here.
+# The API's .env is written next to this file by scripts/application_start.sh
+# from the hiring-agent-api-keys Secrets Manager secret.
 
 services:
   api:
-    image: 891377050051.dkr.ecr.ap-south-1.amazonaws.com/hiring-agent-api:latest
+    image: 448070555269.dkr.ecr.ap-south-1.amazonaws.com/hiring-agent-api:latest
     ports:
       - "8000:8000"
     env_file:
       - .env
     environment:
-      # Tracing is off by default (CLI, evals, CI); the deployed API traces every run,
-      # tagged "production" so it is kept apart from local "development" traces.
       - LANGFUSE_TRACING_ENABLED=true
       - LANGFUSE_TRACING_ENVIRONMENT=production
     restart: unless-stopped
 
   frontend:
-    image: 891377050051.dkr.ecr.ap-south-1.amazonaws.com/hiring-agent-frontend:latest
+    image: 448070555269.dkr.ecr.ap-south-1.amazonaws.com/hiring-agent-frontend:latest
     ports:
       - "8501:8501"
     environment:
-      # Inside the compose network the API is reachable by its service name.
-      # The frontend only sends HTTP requests, so it needs no keys and no .env.
       - API_BASE_URL=http://api:8000
     depends_on:
       - api
