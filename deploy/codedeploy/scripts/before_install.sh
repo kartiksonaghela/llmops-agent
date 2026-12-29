@@ -6,6 +6,10 @@ APP_DIR="/opt/hiring-agent"
 APP_USER="ubuntu"
 
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  # Remove a possibly malformed source file left by the earlier failed attempt.
+  rm -f /etc/apt/sources.list.d/docker.sources
+  rm -f /etc/apt/sources.list.d/docker.list
+
   apt-get update
   apt-get install -y ca-certificates curl
 
