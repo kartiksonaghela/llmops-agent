@@ -5,7 +5,6 @@ export DEBIAN_FRONTEND=noninteractive
 APP_DIR="/opt/hiring-agent"
 APP_USER="ubuntu"
 
-# Install Docker Engine and the Compose plugin if either is missing.
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
   apt-get update
   apt-get install -y ca-certificates curl
@@ -15,12 +14,16 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
     -o /etc/apt/keyrings/docker.asc
   chmod a+r /etc/apt/keyrings/docker.asc
 
-  tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF
+  . /etc/os-release
+  UBUNTU_SUITE="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+  ARCH="$(dpkg --print-architecture)"
+
+  cat > /etc/apt/sources.list.d/docker.sources <<EOF
 Types: deb
 URIs: https://download.docker.com/linux/ubuntu
-Suites: $(. /etc/os-release && echo "\${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Suites: ${UBUNTU_SUITE}
 Components: stable
-Architectures: $(dpkg --print-architecture)
+Architectures: ${ARCH}
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
 
@@ -31,7 +34,6 @@ fi
 
 systemctl enable --now docker
 
-# Install AWS CLI v2 if missing.
 if ! command -v aws >/dev/null 2>&1; then
   apt-get update
   apt-get install -y unzip
