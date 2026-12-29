@@ -13,28 +13,25 @@ env:
   AWS_REGION: ap-south-1
   ECR_API_REPOSITORY: hiring-agent-api
   ECR_FRONTEND_REPOSITORY: hiring-agent-frontend
-  # CodeDeploy rollout (see deploy/codedeploy/ and codedeploy_steps.md). These
-  # names are contractual -- the console resources must match them exactly.
-  DEPLOY_BUCKET: hiring-agent-codedeploy
+  DEPLOY_BUCKET: kartik-hiring-agent-codedeploy
   CODEDEPLOY_APP: hiring-agent
   CODEDEPLOY_GROUP: hiring-agent-dg
 
 jobs:
   build-and-push:
-    name: Build & push images to ECR
+    name: Build and push images to ECR
     runs-on: ubuntu-latest
-    # a manual run always goes ahead; an automatic run only after a successful CI run
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     timeout-minutes: 30
+
     steps:
-      # after CI, build exactly the commit CI evaluated (not whatever main is now)
       - name: Check out the commit to build
-        uses: actions/checkout@v7 # v7.0.0
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6 # v6.2.4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -47,8 +44,12 @@ jobs:
       - name: Ensure ECR repositories exist
         run: |
           for repo in "$ECR_API_REPOSITORY" "$ECR_FRONTEND_REPOSITORY"; do
-            aws ecr describe-repositories --repository-names "$repo" --region "$AWS_REGION" >/dev/null 2>&1 \
-              || aws ecr create-repository --repository-name "$repo" --region "$AWS_REGION"
+            aws ecr describe-repositories \
+              --repository-names "$repo" \
+              --region "$AWS_REGION" >/dev/null 2>&1 \
+              || aws ecr create-repository \
+                --repository-name "$repo" \
+                --region "$AWS_REGION"
           done
 
       - name: Set up Docker Buildx
@@ -58,11 +59,7 @@ jobs:
         id: vars
         run: echo "sha=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_OUTPUT"
 
-      # Each image gets two tags: the commit SHA (to know exactly what is running, and
-      # to roll back) and `latest` (what deploy/codedeploy/docker-compose.yml pulls).
-      # The GitHub Actions cache keeps unchanged layers (e.g. the dependency install)
-      # between runs, so a code-only change builds fast.
-      - name: Build & push API image
+      - name: Build and push API image
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -74,7 +71,7 @@ jobs:
           cache-from: type=gha,scope=api
           cache-to: type=gha,mode=max,scope=api
 
-      - name: Build & push frontend image
+      - name: Build and push frontend image
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -86,30 +83,20 @@ jobs:
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 
-      - name: Show pushed images
-        run: |
-          echo "### Pushed to ECR" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_API_REPOSITORY }}:${{ steps.vars.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPOSITORY }}:${{ steps.vars.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-
-  # Copied from the RAG app: zip deploy/codedeploy/ (appspec + compose + hook
-  # scripts), upload it to S3 and ask CodeDeploy to roll it out to the ASG.
   deploy:
-    name: Roll out to EC2 via CodeDeploy
-    if: ${{ false }}
+    name: Deploy to EC2 with CodeDeploy
     needs: build-and-push
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
     steps:
-      - name: Check out the promoted commit
-        uses: actions/checkout@v7 # v7.0.1
+      - name: Check out the commit to deploy
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6 # v6.2.4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -134,11 +121,9 @@ jobs:
           aws s3 cp revision.zip "s3://${DEPLOY_BUCKET}/${KEY}"
           echo "key=${KEY}" >> "$GITHUB_OUTPUT"
 
-      - name: Create the deployment
+      - name: Create the CodeDeploy deployment
         run: |
           set -euo pipefail
-          # Fire and forget: this job goes green once CodeDeploy accepts the
-          # deployment. Track the rollout (and any rollback) in the console link.
           DEPLOYMENT_ID=$(aws deploy create-deployment \
             --application-name "$CODEDEPLOY_APP" \
             --deployment-group-name "$CODEDEPLOY_GROUP" \
@@ -146,6 +131,7 @@ jobs:
             --s3-location "bucket=${DEPLOY_BUCKET},key=${{ steps.rev.outputs.key }},bundleType=zip" \
             --file-exists-behavior OVERWRITE \
             --description "CD ${{ github.event.workflow_run.head_sha || github.sha }}" \
-            --query deploymentId --output text)
-          echo "Deployment $DEPLOYMENT_ID"
+            --query deploymentId \
+            --output text)
+          echo "Created CodeDeploy deployment ${DEPLOYMENT_ID}"
           echo "https://console.aws.amazon.com/codesuite/codedeploy/deployments/${DEPLOYMENT_ID}?region=${AWS_REGION}"
