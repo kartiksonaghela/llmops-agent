@@ -1,8 +1,8 @@
 {
     "noise_thresholds": {
-        "plan_adherence_custom": 0.07505553499465135,
-        "plan_quality_sees_workspace": 0.05131601439446889,
-        "task_completion": 0.01527525231651942,
-        "tool_correctness": 0.06928203230275512
+        "plan_adherence_custom": 0.09504384952922165,
+        "plan_quality_sees_workspace": 0.01732050807568879,
+        "task_completion": 0.043588989435406775,
+        "tool_correctness": 0.07505553499465135
     }
 }
