@@ -5,53 +5,37 @@ export DEBIAN_FRONTEND=noninteractive
 APP_DIR="/opt/hiring-agent"
 APP_USER="ubuntu"
 
-# Install Docker Engine and Compose if either is missing.
-if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
-  # Clear any Docker APT source left by the earlier failed deployment.
-  rm -f /etc/apt/sources.list.d/docker.sources
-  rm -f /etc/apt/sources.list.d/docker.list
+# Remove stale Docker repository files before apt-get update.
+rm -f /etc/apt/sources.list.d/docker.sources
+rm -f /etc/apt/sources.list.d/docker.list
 
-  apt-get update
-  apt-get install -y ca-certificates curl
+apt-get update
+apt-get install -y ca-certificates curl gnupg jq unzip
 
-  install -m 0755 -d /etc/apt/keyrings
+install -m 0755 -d /etc/apt/keyrings
+if [ ! -f /etc/apt/keyrings/docker.gpg ]; then
   curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
-    -o /etc/apt/keyrings/docker.asc
-  chmod a+r /etc/apt/keyrings/docker.asc
-
-  . /etc/os-release
-  UBUNTU_SUITE="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
-  ARCH="$(dpkg --print-architecture)"
-
-  cat > /etc/apt/sources.list.d/docker.sources <<EOF
-Types: deb
-URIs: https://download.docker.com/linux/ubuntu
-Suites: ${UBUNTU_SUITE}
-Components: stable
-Architectures: ${ARCH}
-Signed-By: /etc/apt/keyrings/docker.asc
-EOF
-
-  apt-get update
-  apt-get install -y docker-ce docker-ce-cli containerd.io \
-    docker-buildx-plugin docker-compose-plugin
+    | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+  chmod a+r /etc/apt/keyrings/docker.gpg
 fi
 
+. /etc/os-release
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable" \
+  > /etc/apt/sources.list.d/docker.list
+
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io \
+  docker-buildx-plugin docker-compose-plugin
 systemctl enable --now docker
 
-# Install AWS CLI v2 if missing.
 if ! command -v aws >/dev/null 2>&1; then
-  apt-get update
-  apt-get install -y unzip
-
+  AWSCLI_TMP="$(mktemp -d)"
   curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip \
-    -o /tmp/awscliv2.zip
-  unzip -o /tmp/awscliv2.zip -d /tmp
-  /tmp/aws/install
-  rm -rf /tmp/awscliv2.zip /tmp/aws
+    -o "${AWSCLI_TMP}/awscliv2.zip"
+  unzip -q "${AWSCLI_TMP}/awscliv2.zip" -d "${AWSCLI_TMP}"
+  "${AWSCLI_TMP}/aws/install"
+  rm -rf "${AWSCLI_TMP}"
 fi
 
-# Prepare the application directory.
-mkdir -p "$APP_DIR"
-chown "$APP_USER:$APP_USER" "$APP_DIR"
-usermod -aG docker "$APP_USER"
+install -d -o "${APP_USER}" -g "${APP_USER}" -m 0755 "${APP_DIR}"
+usermod -aG docker "${APP_USER}"
