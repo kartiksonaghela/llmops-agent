@@ -20,6 +20,10 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
 
   . /etc/os-release
   UBUNTU_SUITE="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+  case "$UBUNTU_SUITE" in
+    focal|jammy|noble) ;;
+    *) UBUNTU_SUITE="noble" ;;
+  esac
   ARCH="$(dpkg --print-architecture)"
 
   cat > /etc/apt/sources.list.d/docker.sources <<EOF
